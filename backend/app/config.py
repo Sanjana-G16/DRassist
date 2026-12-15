@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     mongodb_database: str = "drassist"
 
     model_path: str = str(ROOT / "model" / "drassist_mobilenetv2.keras")
+    retinal_validator_path: str = "model/retinal_validator.keras"
+    retinal_validator_threshold: float = 0.996161937713623
+    retinal_validator_img_size: int = 224
+    retinal_validator_output_format: str = "sigmoid"
+    retinal_validator_retinal_class_index: int = 0
     img_size: int = 224
 
     confidence_threshold: float = 0.55
@@ -30,6 +35,10 @@ class Settings(BaseSettings):
 
     upload_dir: str = str(ROOT / "uploads")
     report_dir: str = str(ROOT / "generated_reports")
+    bulk_preview_dir: str = str(ROOT / "bulk_preview")
+    bulk_pdf_max_mb: int = 25
+    bulk_pdf_max_pages: int = 100
+    bulk_preview_expiry_hours: int = 24
     max_upload_mb: int = 15
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
@@ -48,6 +57,11 @@ class Settings(BaseSettings):
         return path if path.is_absolute() else ROOT / path
 
     @property
+    def retinal_validator_file(self) -> Path:
+        path = Path(self.retinal_validator_path)
+        return path if path.is_absolute() else ROOT / path
+
+    @property
     def upload_path(self) -> Path:
         path = Path(self.upload_dir)
         return path if path.is_absolute() else ROOT / path
@@ -55,6 +69,11 @@ class Settings(BaseSettings):
     @property
     def report_path(self) -> Path:
         path = Path(self.report_dir)
+        return path if path.is_absolute() else ROOT / path
+
+    @property
+    def bulk_preview_path(self) -> Path:
+        path = Path(self.bulk_preview_dir)
         return path if path.is_absolute() else ROOT / path
 
 
