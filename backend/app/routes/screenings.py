@@ -8,14 +8,25 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from app.config import get_settings
-from app.constants import DISCLAIMER, STATUS_QUALITY_REJECTED
+from app.constants import (
+    DISCLAIMER,
+    STATUS_INVALID_IMAGE_REJECTED,
+    STATUS_QUALITY_REJECTED,
+)
 from app.explainability.gradcam import generate_gradcam
 from app.image_processing.quality import assess_image_quality
+from app.image_processing.retinal_validation import (
+    INVALID_IMAGE_MESSAGE,
+    InvalidRetinalImage,
+    RetinalValidationUnavailable,
+    validate_retinal_image,
+)
 from app.ml.predictor import predict_grade
 from app.reports.pdf_report import build_screening_pdf
 from app.schemas.models import DoctorReviewIn
 from app.services import store
 from app.services.files import new_screening_dir, save_upload, validate_upload
+from app.services.screening_processor import process_screening
 from app.auth import role_required
 
 logger = logging.getLogger("drassist")
@@ -91,49 +102,19 @@ def analyze_screening(
     if not image_path or not Path(image_path).exists():
         raise HTTPException(status_code=400, detail="Original image is missing.")
 
-    quality = assess_image_quality(image_path)
-    if not quality["passed"]:
-        updated = store.update_screening(
-            screening_id,
-            {
-                "quality": quality,
-                "status": STATUS_QUALITY_REJECTED,
-                "prediction": None,
-                "analyzed_at": datetime.now(timezone.utc),
-                "message": QUALITY_MESSAGE,
-            },
-        )
-        payload = serialize_screening(updated)
-        payload["message"] = QUALITY_MESSAGE
-        return payload
-
     try:
-        prediction = predict_grade(image_path)
+        updated = process_screening(
+            screening_id,
+            image_path,
+            retinal_validator=validate_retinal_image,
+        )
+    except RetinalValidationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Prediction failed")
         raise HTTPException(status_code=500, detail="Screening model failed to analyze this image.") from exc
-
-    gradcam_path = get_settings().upload_path / screening_id / "gradcam.png"
-    try:
-        generate_gradcam(image_path, gradcam_path, class_index=prediction["predicted_grade"])
-        cam = str(gradcam_path)
-    except Exception:
-        logger.exception("Grad-CAM failed")
-        cam = None
-
-    updated = store.update_screening(
-        screening_id,
-        {
-            "quality": quality,
-            "prediction": prediction,
-            "status": prediction["status"],
-            "gradcam_path": cam,
-            "analyzed_at": datetime.now(timezone.utc),
-            "message": None,
-        },
-    )
     return serialize_screening(updated)
 
 
@@ -183,6 +164,8 @@ def doctor_review(
     user: dict = Depends(role_required("doctor", "admin")),
 ):
     doc = _screening_or_404(screening_id)
+    if doc.get("status") == STATUS_INVALID_IMAGE_REJECTED:
+        raise HTTPException(status_code=400, detail=INVALID_IMAGE_MESSAGE)
     if doc.get("status") == STATUS_QUALITY_REJECTED:
         raise HTTPException(status_code=400, detail="Cannot review a quality-rejected image.")
     review = store.save_doctor_review(screening_id, payload.model_dump())
@@ -196,6 +179,8 @@ def screening_report(
     user: dict = Depends(role_required("healthcare_worker", "doctor", "admin")),
 ):
     doc = _screening_or_404(screening_id)
+    if doc.get("status") == STATUS_INVALID_IMAGE_REJECTED:
+        raise HTTPException(status_code=400, detail=INVALID_IMAGE_MESSAGE)
     patient = store.get_patient(doc["patient_id"])
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")
